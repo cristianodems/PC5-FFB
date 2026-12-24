@@ -99,13 +99,14 @@ static void plain_log(const char *line)
     if (console->log) console->log(line);
 }
 
-/* PC5-FFB v0.1-D1: read-only USB enumeration, no device open/claim/transfer.
+/* PC5-FFB v0.1-D1-R2: read-only USB enumeration, no device open/claim/transfer.
  * API signatures: BlueV tools/usbprobe (GPL-3.0-or-later),
  * https://github.com/0xZ3n0x/BlueV/blob/main/tools/usbprobe/usbprobe.c
- * Unlike that payload, this title uses PC5's normal libkernel dynamic loader.
+ * Use the public sysmodule loader, as PC5 already does for IME.
+ * libSceUsbd module ID 0x00b7 is documented in the PS5 DevWiki.
  * A failure here is a diagnostic result, not permission to bypass restrictions. */
-int sceKernelLoadStartModule(const char *path, size_t argc, const void *argv,
-                             unsigned flags, const void *opt, int *result);
+int sceSysmoduleLoadModule(uint16_t id);
+int sceSysmoduleGetModuleHandleInternal(uint32_t id, int32_t *handle);
 int sceKernelDlsym(int32_t handle, const char *symbol, void **address);
 
 typedef struct {
@@ -129,7 +130,7 @@ static int ffb_d1_symbol(int handle, const char *name, void *fn, size_t size, FI
     void *address = NULL;
     char line[160];
     int rc = sceKernelDlsym(handle, name, &address);
-    snprintf(line, sizeof(line), "PC5-FFB D1: %s rc=0x%08x resolved=%d", name,
+    snprintf(line, sizeof(line), "PC5-FFB D1-R2: %s rc=0x%08x resolved=%d", name,
              (unsigned)rc, rc == 0 && address != NULL);
     ffb_d1_line(file, line);
     if (rc || !address || size != sizeof(address)) return 0;
@@ -142,7 +143,8 @@ static void *ffb_d1_probe(void *unused)
     (void)unused;
     FILE *file = fopen(ffb_d1_path, "w");
     char line[192];
-    int result = 0, rc, handle;
+    int rc, load_rc, handle_rc;
+    int32_t handle = -1;
     void **devices = NULL;
     long count;
     unsigned matches = 0, errors = 0;
@@ -151,24 +153,29 @@ static void *ffb_d1_probe(void *unused)
     long (*get_list)(void ***) = NULL;
     void (*free_list)(void **, int) = NULL;
     int (*get_desc)(void *, Pc5FfbUsbDescriptor *) = NULL;
-    ffb_d1_line(file, "PC5-FFB v0.1-D1: begin; target=2341:8037; read-only enumeration");
-    handle = sceKernelLoadStartModule("/system/common/lib/libSceUsbd.sprx", 0, NULL, 0, NULL, &result);
-    snprintf(line, sizeof(line), "PC5-FFB D1: module handle=0x%08x start=0x%08x", (unsigned)handle, (unsigned)result);
+    ffb_d1_line(file, "PC5-FFB v0.1-D1-R2: begin; target=2341:8037; read-only enumeration");
+    ffb_d1_line(file, "PC5-FFB D1-R2: loading sysmodule 0x00b7");
+    load_rc = sceSysmoduleLoadModule(0x00b7);
+    snprintf(line, sizeof(line), "PC5-FFB D1-R2: sysmodule load rc=0x%08x", (unsigned)load_rc);
     ffb_d1_line(file, line);
-    if (handle < 0 || result < 0) goto done;
+    handle_rc = sceSysmoduleGetModuleHandleInternal(0x00b7, &handle);
+    snprintf(line, sizeof(line), "PC5-FFB D1-R2: module handle rc=0x%08x handle=0x%08x",
+             (unsigned)handle_rc, (unsigned)handle);
+    ffb_d1_line(file, line);
+    if (handle_rc || handle <= 0) goto done;
     if (!ffb_d1_symbol(handle, "sceUsbdInit", &init, sizeof(init), file) ||
         !ffb_d1_symbol(handle, "sceUsbdExit", &exit_usb, sizeof(exit_usb), file) ||
         !ffb_d1_symbol(handle, "sceUsbdGetDeviceList", &get_list, sizeof(get_list), file) ||
         !ffb_d1_symbol(handle, "sceUsbdFreeDeviceList", &free_list, sizeof(free_list), file) ||
         !ffb_d1_symbol(handle, "sceUsbdGetDeviceDescriptor", &get_desc, sizeof(get_desc), file)) goto done;
-    ffb_d1_line(file, "PC5-FFB D1: calling init");
+    ffb_d1_line(file, "PC5-FFB D1-R2: calling init");
     rc = init();
-    snprintf(line, sizeof(line), "PC5-FFB D1: init rc=0x%08x", (unsigned)rc);
+    snprintf(line, sizeof(line), "PC5-FFB D1-R2: init rc=0x%08x", (unsigned)rc);
     ffb_d1_line(file, line);
     if (rc) goto done;
-    ffb_d1_line(file, "PC5-FFB D1: calling get device list");
+    ffb_d1_line(file, "PC5-FFB D1-R2: calling get device list");
     count = get_list(&devices);
-    snprintf(line, sizeof(line), "PC5-FFB D1: list count=%ld", count);
+    snprintf(line, sizeof(line), "PC5-FFB D1-R2: list count=%ld", count);
     ffb_d1_line(file, line);
     if (count >= 0 && count <= 1024 && devices) {
         for (long i = 0; i < count; ++i) {
@@ -176,21 +183,21 @@ static void *ffb_d1_probe(void *unused)
             if (!devices[i] || get_desc(devices[i], &desc)) { ++errors; continue; }
             if (desc.vendor == 0x2341 && desc.product == 0x8037) {
                 ++matches;
-                snprintf(line, sizeof(line), "PC5-FFB D1: TARGET FOUND vid=%04x pid=%04x rev=%04x configs=%u",
+                snprintf(line, sizeof(line), "PC5-FFB D1-R2: TARGET FOUND vid=%04x pid=%04x rev=%04x configs=%u",
                          (unsigned)desc.vendor, (unsigned)desc.product, (unsigned)desc.device,
                          (unsigned)desc.configurations);
                 ffb_d1_line(file, line);
             }
         }
-        snprintf(line, sizeof(line), "PC5-FFB D1: matches=%u descriptor_errors=%u", matches, errors);
+        snprintf(line, sizeof(line), "PC5-FFB D1-R2: matches=%u descriptor_errors=%u", matches, errors);
         ffb_d1_line(file, line);
     } else {
-        ffb_d1_line(file, "PC5-FFB D1: list unavailable or unexpected count; no devices inspected");
+        ffb_d1_line(file, "PC5-FFB D1-R2: list unavailable or unexpected count; no devices inspected");
     }
     if (count >= 0 && devices) free_list(devices, 1);
     exit_usb();
 done:
-    ffb_d1_line(file, "PC5-FFB D1: end (no device opened, no output sent)");
+    ffb_d1_line(file, "PC5-FFB D1-R2: end (no device opened, no output sent)");
     if (file) fclose(file);
     return NULL;
 }
@@ -202,13 +209,13 @@ static void ffb_d1_start(const char *root)
     int n;
     if (attempted) return;
     attempted = 1;
-    n = snprintf(ffb_d1_path, sizeof(ffb_d1_path), "%s/pc5-ffb-d1.txt", root);
+    n = snprintf(ffb_d1_path, sizeof(ffb_d1_path), "%s/pc5-ffb-d1-r2.txt", root);
     if (n < 0 || (size_t)n >= sizeof(ffb_d1_path)) {
-        plain_log("PC5-FFB D1: log path too long");
+        plain_log("PC5-FFB D1-R2: log path too long");
         return;
     }
     if (pc5_thread_start(&thread, ffb_d1_probe, NULL, 0)) {
-        plain_log("PC5-FFB D1: could not start probe thread");
+        plain_log("PC5-FFB D1-R2: could not start probe thread");
         return;
     }
     pthread_detach(thread);
