@@ -496,8 +496,11 @@ jobs:
           app=release/PPSA11018.zip pre=
           case $VERSION in
             *[!0-9.]*)
-              [ -f release/PPSA11018-update.zip ] ||
-                { echo "::error::A test version needs its update zip, or the catalog would take its only zip"; exit 1; }
+              # This fork has no published full package to diff against yet.
+              # Keep diagnostic test archives separate, as draft prereleases.
+              if [ ! -f release/PPSA11018-update.zip ] && [ "$GITHUB_REPOSITORY" != "cristianodems/PC5-FFB" ]; then
+                echo "::error::A test version needs its update zip, or the catalog would take its only zip"; exit 1;
+              fi
               mv release/PPSA11018.zip release/PPSA11018-test.zip
               app=release/PPSA11018-test.zip pre=--prerelease ;;
           esac
