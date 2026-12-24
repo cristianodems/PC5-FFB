@@ -2983,7 +2983,7 @@ static void setting_text(Pc5Ui *ui, SettingRow row, const char **label, char *ab
     case SR_CHECK_NOW:
         *label = T("Check now");
         if (ui->update.last.state == PC5_UPDATE_AVAILABLE && !offer_update(ui))
-            pc5_tf(about, about_size, "PC5 %s is out: copy it over this one from github.com/bornaradusin/PC5",
+            pc5_tf(about, about_size, "PC5-FFB %s is out: github.com/cristianodems/PC5-FFB",
                      ui->update.last.version);
         else
             pc5_update_text(&ui->update.last, about, about_size);
@@ -8383,7 +8383,7 @@ static void graphics_dialog(Pc5Ui *ui, Pc5Canvas *c)
 
 static int qr_draw(Pc5Canvas *c, const Pc5Qr *qr, int x, int y, int box);
 
-#define PC5_COFFEE "https://www.buymeacoffee.com/bornaradusin"
+#define PC5_COFFEE PC5_RELEASES_PAGE
 
 static void about_screen(Pc5Ui *ui, Pc5Canvas *c)
 {
@@ -8404,17 +8404,18 @@ static void about_screen(Pc5Ui *ui, Pc5Canvas *c)
     {
         char version[96];
         /* TRANSLATORS: About PC5: the version (2.0.7 · PPSA11018). */
-        pc5_tf(version, sizeof(version), "version %s", PC5_VERSION " \xc2\xb7 " PC5_TITLE_ID);
+        pc5_tf(version, sizeof(version), "version %s", "PC5-FFB " PC5_VERSION " \xc2\xb7 " PC5_TITLE_ID);
         pc5_text(c, &ui->fonts, PC5_FACE_BODY, (int)x + 160, (int)y + 106, C_DIM, version, 0, 0);
     }
-    /* Buy Me a Coffee, on the right: a code for a phone, the address under it. */
+    /* Fork release QR and attribution, on the right. */
     const int box = 300, cx = (int)(x + w) - box - 64, column = cx - 64 - ((int)x + 64);
     if (!ui->coffee_qr.size) pc5_qr_make(PC5_COFFEE, &ui->coffee_qr);
-    pc5_text(c, &ui->fonts, PC5_FACE_LABEL, cx + box / 2, (int)y + 96, C_TEXT, T("Like PC5?"), box, 1);
+    pc5_text(c, &ui->fonts, PC5_FACE_LABEL, cx + box / 2, (int)y + 96, C_TEXT, "PC5-FFB", box, 1);
     qr_draw(c, &ui->coffee_qr, cx, (int)y + 124, box);
     pc5_round_rect(c, (float)cx, y + 444, (float)box, 60, 30, 0xffffdd00u);
-    pc5_text(c, &ui->fonts, PC5_FACE_LABEL, cx + box / 2, (int)y + 484, 0xff0d0c22u, T("Buy me a coffee"), box - 24, 1);
-    pc5_text(c, &ui->fonts, PC5_FACE_SMALL, cx + box / 2, (int)y + 548, C_DIM, "buymeacoffee.com/bornaradusin", box + 100, 1);
+    pc5_text(c, &ui->fonts, PC5_FACE_LABEL, cx + box / 2, (int)y + 484, 0xff0d0c22u, "GitHub Releases", box - 24, 1);
+    pc5_text(c, &ui->fonts, PC5_FACE_SMALL, cx + box / 2, (int)y + 548, C_DIM, "cristianodems/PC5-FFB", box + 100, 1);
+    pc5_text(c, &ui->fonts, PC5_FACE_SMALL, cx + box / 2, (int)y + 588, C_DIM, "Original: bornaradusin/PC5", box + 100, 1);
     for (int i = 0; i < 3; i++)
         ty += 42 * pc5_text_wrap(c, &ui->fonts, PC5_FACE_BODY, (int)x + 64, ty, column, 3, 42, C_TEXT, T(paragraphs[i]), 0) + 22;
     pc5_tf(line, sizeof(line), "Games are kept in %.150s", ui->root);
