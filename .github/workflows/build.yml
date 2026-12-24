@@ -21,6 +21,10 @@ on:
         description: "Make a draft release v<PC5_VERSION> with the archives (otherwise they are kept as the run's artifacts)"
         type: boolean
         default: true
+      publish_ffb:
+        description: "Publish the PC5-FFB diagnostic prerelease after successful packaging (fork only)"
+        type: boolean
+        default: false
       compare_with:
         description: "Compare the app file by file with an earlier one: a release's tag (v1.8.3) or a run's id"
         type: string
@@ -484,6 +488,10 @@ jobs:
           [ "$state" = none ] || gh release delete "$tag" --yes
           notes="release-notes/$VERSION.md"
           [ -f "$notes" ] || { echo "PC5 $VERSION" > "$RUNNER_TEMP/notes.md"; notes=$RUNNER_TEMP/notes.md; }
+          if [ "$GITHUB_REPOSITORY" = "cristianodems/PC5-FFB" ] && [ '${{ inputs.publish_ffb }}' = true ]; then
+            { cat "$notes"; printf "\nExperimental PC5-FFB build. Wheel support and Force Feedback are not yet validated. Back up your installation. Enable test versions in PC5-FFB Settings > System for updates.\n"; } > "$RUNNER_TEMP/ffb-notes.md"
+            notes=$RUNNER_TEMP/ffb-notes.md
+          fi
           if [ -f release/PPSA11018-update.zip ]; then
             { cat "$notes"; printf '\n<!-- pc5-update-from: %s -->\n' "$(cat release/update-from.txt)"; } > "$RUNNER_TEMP/notes-update.md"
             notes=$RUNNER_TEMP/notes-update.md
@@ -507,7 +515,15 @@ jobs:
           gh release create "$tag" --draft $pre --target "$GITHUB_SHA" --title "PC5 $VERSION" --notes-file "$notes" \
             "$app" $(ls release/PPSA11018-update.zip 2>/dev/null) release/PPSA11018-sources.tar.xz \
             release/wine-mono-*-src.tar.xz
-          echo "Draft release $tag is ready: check it and publish it from the Releases page." >> "$GITHUB_STEP_SUMMARY"
+          if [ '${{ inputs.publish_ffb }}' = true ]; then
+            if [ "$GITHUB_REPOSITORY" != "cristianodems/PC5-FFB" ] || [ -z "$pre" ]; then
+              echo "::error::Automatic publication is limited to PC5-FFB prereleases"; exit 1
+            fi
+            gh release edit "$tag" --draft=false --prerelease
+            echo "Published diagnostic prerelease $tag for the PC5-FFB updater." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Draft release $tag is ready: check it and publish it from the Releases page." >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       - name: Only the newest work kept
         # Each Wine piece's last build is what the next one starts from, and each piece is kept
