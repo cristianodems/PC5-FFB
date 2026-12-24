@@ -9,8 +9,8 @@
 #include "pc5.h"
 #include "pc5_cover.h"
 
-#define PC5_RELEASES_API "https://api.github.com/repos/bornaradusin/PC5/releases/latest"
-#define PC5_RELEASES_PAGE "https://github.com/bornaradusin/PC5/releases"
+#define PC5_RELEASES_API "https://api.github.com/repos/cristianodems/PC5-FFB/releases/latest"
+#define PC5_RELEASES_PAGE "https://github.com/cristianodems/PC5-FFB/releases"
 
 typedef enum Pc5UpdateState {
     PC5_UPDATE_UNKNOWN,       /* not asked yet */
@@ -47,7 +47,7 @@ int pc5_version_compare(const char *a, const char *b);
 /* Whether pc5_update_check offers test versions too (Settings' test_versions): GitHub's newest
  * release or pre-release then, of its 10 newest, by version. Off: only its latest release. */
 void pc5_update_track(int test);
-#define PC5_RELEASES_LIST_API "https://api.github.com/repos/bornaradusin/PC5/releases?per_page=10"
+#define PC5_RELEASES_LIST_API "https://api.github.com/repos/cristianodems/PC5-FFB/releases?per_page=10"
 /* Asks GitHub; current is this PC5's version. Fills update in any case. */
 void pc5_update_check(const Pc5Http *http, const char *current, Pc5Update *update);
 /* What to show in Settings: "PC5 1.1.0 is available", "You have the newest PC5". */
