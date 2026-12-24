@@ -99,6 +99,121 @@ static void plain_log(const char *line)
     if (console->log) console->log(line);
 }
 
+/* PC5-FFB v0.1-D1: read-only USB enumeration, no device open/claim/transfer.
+ * API signatures: BlueV tools/usbprobe (GPL-3.0-or-later),
+ * https://github.com/0xZ3n0x/BlueV/blob/main/tools/usbprobe/usbprobe.c
+ * Unlike that payload, this title uses PC5's normal libkernel dynamic loader.
+ * A failure here is a diagnostic result, not permission to bypass restrictions. */
+int sceKernelLoadStartModule(const char *path, size_t argc, const void *argv,
+                             unsigned flags, const void *opt, int *result);
+int sceKernelDlsym(int32_t handle, const char *symbol, void **address);
+
+typedef struct {
+    uint8_t length, type;
+    uint16_t usb;
+    uint8_t device_class, subclass, protocol, max_packet0;
+    uint16_t vendor, product, device;
+    uint8_t manufacturer, product_string, serial, configurations;
+} Pc5FfbUsbDescriptor;
+_Static_assert(sizeof(Pc5FfbUsbDescriptor) == 18, "USB device descriptor size");
+
+static char ffb_d1_path[PC5_PATH];
+static void ffb_d1_line(FILE *file, const char *line)
+{
+    if (file) { fprintf(file, "%s\n", line); fflush(file); }
+    plain_log(line);
+}
+
+static int ffb_d1_symbol(int handle, const char *name, void *fn, size_t size, FILE *file)
+{
+    void *address = NULL;
+    char line[160];
+    int rc = sceKernelDlsym(handle, name, &address);
+    snprintf(line, sizeof(line), "PC5-FFB D1: %s rc=0x%08x resolved=%d", name,
+             (unsigned)rc, rc == 0 && address != NULL);
+    ffb_d1_line(file, line);
+    if (rc || !address || size != sizeof(address)) return 0;
+    memcpy(fn, &address, size);
+    return 1;
+}
+
+static void *ffb_d1_probe(void *unused)
+{
+    (void)unused;
+    FILE *file = fopen(ffb_d1_path, "w");
+    char line[192];
+    int result = 0, rc, handle;
+    void **devices = NULL;
+    long count;
+    unsigned matches = 0, errors = 0;
+    int (*init)(void) = NULL;
+    void (*exit_usb)(void) = NULL;
+    long (*get_list)(void ***) = NULL;
+    void (*free_list)(void **, int) = NULL;
+    int (*get_desc)(void *, Pc5FfbUsbDescriptor *) = NULL;
+    ffb_d1_line(file, "PC5-FFB v0.1-D1: begin; target=2341:8037; read-only enumeration");
+    handle = sceKernelLoadStartModule("/system/common/lib/libSceUsbd.sprx", 0, NULL, 0, NULL, &result);
+    snprintf(line, sizeof(line), "PC5-FFB D1: module handle=0x%08x start=0x%08x", (unsigned)handle, (unsigned)result);
+    ffb_d1_line(file, line);
+    if (handle < 0 || result < 0) goto done;
+    if (!ffb_d1_symbol(handle, "sceUsbdInit", &init, sizeof(init), file) ||
+        !ffb_d1_symbol(handle, "sceUsbdExit", &exit_usb, sizeof(exit_usb), file) ||
+        !ffb_d1_symbol(handle, "sceUsbdGetDeviceList", &get_list, sizeof(get_list), file) ||
+        !ffb_d1_symbol(handle, "sceUsbdFreeDeviceList", &free_list, sizeof(free_list), file) ||
+        !ffb_d1_symbol(handle, "sceUsbdGetDeviceDescriptor", &get_desc, sizeof(get_desc), file)) goto done;
+    ffb_d1_line(file, "PC5-FFB D1: calling init");
+    rc = init();
+    snprintf(line, sizeof(line), "PC5-FFB D1: init rc=0x%08x", (unsigned)rc);
+    ffb_d1_line(file, line);
+    if (rc) goto done;
+    ffb_d1_line(file, "PC5-FFB D1: calling get device list");
+    count = get_list(&devices);
+    snprintf(line, sizeof(line), "PC5-FFB D1: list count=%ld", count);
+    ffb_d1_line(file, line);
+    if (count >= 0 && count <= 1024 && devices) {
+        for (long i = 0; i < count; ++i) {
+            Pc5FfbUsbDescriptor desc = {0};
+            if (!devices[i] || get_desc(devices[i], &desc)) { ++errors; continue; }
+            if (desc.vendor == 0x2341 && desc.product == 0x8037) {
+                ++matches;
+                snprintf(line, sizeof(line), "PC5-FFB D1: TARGET FOUND vid=%04x pid=%04x rev=%04x configs=%u",
+                         (unsigned)desc.vendor, (unsigned)desc.product, (unsigned)desc.device,
+                         (unsigned)desc.configurations);
+                ffb_d1_line(file, line);
+            }
+        }
+        snprintf(line, sizeof(line), "PC5-FFB D1: matches=%u descriptor_errors=%u", matches, errors);
+        ffb_d1_line(file, line);
+    } else {
+        ffb_d1_line(file, "PC5-FFB D1: list unavailable or unexpected count; no devices inspected");
+    }
+    if (count >= 0 && devices) free_list(devices, 1);
+    exit_usb();
+done:
+    ffb_d1_line(file, "PC5-FFB D1: end (no device opened, no output sent)");
+    if (file) fclose(file);
+    return NULL;
+}
+
+static void ffb_d1_start(const char *root)
+{
+    static int attempted;
+    pthread_t thread;
+    int n;
+    if (attempted) return;
+    attempted = 1;
+    n = snprintf(ffb_d1_path, sizeof(ffb_d1_path), "%s/pc5-ffb-d1.txt", root);
+    if (n < 0 || (size_t)n >= sizeof(ffb_d1_path)) {
+        plain_log("PC5-FFB D1: log path too long");
+        return;
+    }
+    if (pc5_thread_start(&thread, ffb_d1_probe, NULL, 0)) {
+        plain_log("PC5-FFB D1: could not start probe thread");
+        return;
+    }
+    pthread_detach(thread);
+}
+
 /* The time as the console shows it: UTC from the clock, the console's time
  * zone and summer time, its 12- or 24-hour setting. */
 static void clock_text(void *context, char *out, size_t size)
@@ -662,6 +777,7 @@ void pc5_console_run(const Pc5Console *config)
         pw_videoout_ps5_close(&video);
         return;
     }
+    ffb_d1_start(config->root);
     last_report = now_ms();
     for (uint64_t tick = 1;; tick++) {
         Pc5Input input = { 0, 0 };
