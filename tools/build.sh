@@ -178,12 +178,27 @@ fetch() { # dir url commit
     git -C "$1" -c advice.detachedHead=false checkout -q --force "$3"
 }
 # A file downloaded once and checked against its SHA-256.
-download() { # file url sha256
-    if [[ ! -f $1 ]] || ! echo "$3  $1" | sha256sum --check --status; then
-        curl -fsSL --retry 3 -o "$1.part" "$2"
-        echo "$3  $1.part" | sha256sum --check --status || { echo "$2 does not match its pinned SHA-256" >&2; rm -f "$1.part"; return 1; }
-        mv "$1.part" "$1"
+download() { # file url sha256 [mirror...]
+    local file=$1 url=$2 sha=$3
+    shift 3
+    if [[ -f $file ]] && echo "$sha  $file" | sha256sum --check --status; then
+        return 0
     fi
+    for url in "$url" "$@"; do
+        echo "Downloading $(basename "$file") from $url"
+        if curl -fsSL --retry 3 --connect-timeout 20 --max-time 240 -o "$file.part" "$url"; then
+            if echo "$sha  $file.part" | sha256sum --check --status; then
+                mv "$file.part" "$file"
+                return 0
+            fi
+            echo "$url does not match its pinned SHA-256" >&2
+        else
+            echo "Download failed: $url" >&2
+        fi
+        rm -f "$file.part"
+    done
+    echo "No verified download for $(basename "$file")" >&2
+    return 1
 }
 # Functions run at once, each in the background with a log of its own; fails when one did.
 parallel() { # function...
@@ -309,10 +324,10 @@ src_mbedtls() {
     download "$B/downloads/mbedtls-$MBEDTLS_VERSION.tar.bz2" "$MBEDTLS_URL" "$MBEDTLS_SHA256"
     [[ -f $B/mbedtls-$MBEDTLS_VERSION/include/mbedtls/ssl.h ]] || tar -xjf "$B/downloads/mbedtls-$MBEDTLS_VERSION.tar.bz2" -C "$B"
 }
-src_mono() { download "$B/downloads/wine-mono-$MONO_VERSION-x86.msi" "$MONO_URL" "$MONO_SHA256"; }
+src_mono() { download "$B/downloads/wine-mono-$MONO_VERSION-x86.msi" "$MONO_URL" "$MONO_SHA256" "https://dl.winehq.org/wine/wine-mono/$MONO_VERSION/wine-mono-$MONO_VERSION-x86.msi"; }
 # Its source, unchanged, released beside the app (parts of Mono are under the LGPL and GPL).
 src_mono_source() {
-    download "$B/downloads/wine-mono-$MONO_VERSION-src.tar.xz" "$MONO_SOURCE_URL" "$MONO_SOURCE_SHA256"
+    download "$B/downloads/wine-mono-$MONO_VERSION-src.tar.xz" "$MONO_SOURCE_URL" "$MONO_SOURCE_SHA256" "https://dl.winehq.org/wine/wine-mono/$MONO_VERSION/wine-mono-$MONO_VERSION-src.tar.xz"
     download "$B/downloads/wine-mono-$MONO_VERSION-COPYING" "$MONO_COPYING_URL" "$MONO_COPYING_SHA256"
 }
 # gbe_fork's release build and its licence, for the app; its source, for the bundle.
@@ -322,7 +337,7 @@ src_gbe() {
 }
 src_gbe_source() { fetch "$B/gbe_fork" "$GBE_SOURCE_URL" "$GBE_COMMIT"; }
 src_fonts() {
-    download "$B/downloads/fonts-liberation_$LIBERATION_VERSION-3_all.deb" "$LIBERATION_URL" "$LIBERATION_SHA256"
+    download "$B/downloads/fonts-liberation_$LIBERATION_VERSION-3_all.deb" "$LIBERATION_URL" "$LIBERATION_SHA256" "https://us.archive.ubuntu.com/ubuntu/pool/main/f/fonts-liberation/fonts-liberation_$LIBERATION_VERSION-3_all.deb"
     download "$B/downloads/liberation-fonts-$LIBERATION_VERSION-LICENSE" "$LIBERATION_LICENSE_URL" "$LIBERATION_LICENSE_SHA256"
     download "$B/downloads/DroidSansFallbackFull.ttf" "$DROID_FALLBACK_URL" "$DROID_FALLBACK_SHA256"
     download "$B/downloads/DroidSansFallbackFull-NOTICE" "$DROID_FALLBACK_NOTICE_URL" "$DROID_FALLBACK_NOTICE_SHA256"
@@ -703,7 +718,14 @@ step_package() {
         --lapy-release build/native/lapy-helper-release.json --out "$B/package"
 }
 
+prepare_translations() {
+    python3 "$here/tools/update-po.py"
+    python3 "$here/tools/update-po.py" --check
+}
+
 step_app() {
+    stage "regenerating and validating translations"
+    prepare_translations
     src_pw; src_forwarder; src_mono; src_mono_source; src_fonts; src_gbe
     need hostwine; need dxvk; need vkd3d
     local app=$release/$TITLE
@@ -848,6 +870,8 @@ EOF_SOURCES
 }
 
 step_bundle() {
+    stage "regenerating and validating translations"
+    prepare_translations
     # Every part at the commit it was built from, as the build fetched it, in one archive.
     step_sources
     need radv
@@ -867,6 +891,9 @@ step_bundle() {
         tar -C "$here" --exclude=./.build --exclude=./release -cf - . | tar -x -C "$stage/PC5"
         printf '%-28s %s\n' "PC5/" "https://github.com/bornaradusin/PC5 (this build's own folder)" >> "$stage/PARTS.txt"
     fi
+    # Catalogs are generated from this checkout, not the older tracked copies.
+    # Include exactly what the app and host tests read, even when git archive is used.
+    cp -a "$here/lang/." "$stage/PC5/lang/"
     part prospero-win "$PW" HEAD "prospero-win v0.2.0 with PC5's patch and title/ (git log names them)"
     part wine "$PW/.deps/wine/source" "$(wine_commit)" "$WINE_URL"
     part ps5-native-app-boilerplate "$PW/.deps/ps5-native-app-boilerplate" "$(pin "$PW/tools/build_native.sh" pin)" "$BOILERPLATE_URL"
