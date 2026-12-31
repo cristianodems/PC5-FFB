@@ -130,7 +130,7 @@ index 0000000..74db28f
 +     TRACE( "type %#lx, flags %#lx, instance %p, version %#lx, index %d.\n", type, flags, instance, version, index );
 + 
 +     if (index < 0 || !read_title_pad( index, &pad )) return DIERR_DEVICENOTREG;
-++    list_title_pad( index );
+++    if (index != TITLE_WHEEL_INDEX) list_title_pad( index );
 + 
 +     size = instance->dwSize;
 +     memset( instance, 0, size );
@@ -139,4 +139,3 @@ index 0000000..74db28f
 +
 -- 
 2.43.0
-
