@@ -7705,7 +7705,7 @@ static void game_row_text(Pc5Ui *ui, const Pc5Game *game, int kind, GameRow row,
         *text = ui->controls.mode == PC5_PAD_DUALSENSE ? T("The game sees a DualSense, as one plugged into a PC")
                 : ui->controls.mode == PC5_PAD_XBOX_DUALSENSE ? T("The game sees an Xbox controller, and a mod can use the DualSense")
                 : ui->controls.mode == PC5_PAD_KEYBOARD ? T("The buttons press keys, the sticks move the mouse")
-                : T("Games with controller support see an Xbox controller");
+                : ui->controls.mode == PC5_PAD_WHEEL ? T("USB wheel: five axes and buttons (no FFB yet)") : T("Games with controller support see an Xbox controller");
         *value = T(pc5_pad_mode_name(ui->controls.mode));
         break;
     case GR_BUTTONS:
