@@ -30,6 +30,9 @@
 #  include <sys/ioctl.h>
 #  include <dev/usb/usb.h>
 #  include <dev/usb/usb_ioctl.h>
+#  if defined(USB_GET_DEVICE_DESC)
+#   define PC5_FFB_USB_DESC 1
+#  endif
 #  if defined(USB_GET_DEVICEINFO)
 #   define PC5_FFB_USB_INFO 1
 #  endif
@@ -111,90 +114,94 @@ static void plain_log(const char *line)
     if (console->log) console->log(line);
 }
 
-/* PC5-FFB v0.1-D2: passive device-node and metadata diagnostics.
- * Never claim/detach a device, send a USB transfer or change its state. */
-static char ffb_d2_path[PC5_PATH];
+/* PC5-FFB v0.1-D3: descriptor identification using FreeBSD control nodes.
+ * Reference: AnyController (BallerIsLeet), USB transport documentation.
+ * No claim, detach, configuration change, write or motor command. */
+static char ffb_d3_path[PC5_PATH];
 
-static void ffb_d2_line(FILE *file, const char *line)
+static void ffb_d3_line(FILE *file, const char *line)
 {
     if (file) { fprintf(file, "%s\n", line); fflush(file); }
     plain_log(line);
 }
 
-static int ffb_d2_usb_name(const char *name)
-{
-    unsigned bus, device; char extra;
-    return sscanf(name, "ugen%u.%u%c", &bus, &device, &extra) == 2;
-}
-
-static void ffb_d2_scan(FILE *file, const char *dir, int root)
-{
-    char line[256], path[256];
-    unsigned found = 0, matches = 0;
-    DIR *dp = opendir(dir);
-    if (!dp) {
-        int err = errno;
-        snprintf(line, sizeof(line), "D2: opendir %s failed errno=%d", dir, err);
-        ffb_d2_line(file, line);
-        return;
-    }
-    for (;;) {
-        struct dirent *entry;
-        errno = 0;
-        entry = readdir(dp);
-        if (!entry) {
-            int err = errno;
-            if (err) { snprintf(line, sizeof(line), "D2: readdir errno=%d", err); ffb_d2_line(file, line); }
-            break;
-        }
-        if (root ? !ffb_d2_usb_name(entry->d_name) : entry->d_name[0] == '.') continue;
-        if (++found > 256) { ffb_d2_line(file, "D2: node limit reached"); break; }
-        int n = snprintf(path, sizeof(path), "%s/%s", dir, entry->d_name);
-        if (n < 0 || (size_t)n >= sizeof(path)) continue;
-        snprintf(line, sizeof(line), "D2: node %.220s", path);
-        ffb_d2_line(file, line);
-        if (!root) continue;
-#if defined(PC5_FFB_USB_INFO)
-        int fd = open(path, O_RDONLY | O_NONBLOCK);
-        if (fd < 0) {
-            int err = errno;
-            snprintf(line, sizeof(line), "D2: metadata open failed errno=%d", err);
-            ffb_d2_line(file, line);
-            continue;
-        }
-        struct usb_device_info info;
-        memset(&info, 0, sizeof(info));
-        int rc = ioctl(fd, USB_GET_DEVICEINFO, &info);
-        int err = rc < 0 ? errno : 0;
-        close(fd);
-        if (rc == 0) {
-            int target = info.udi_vendorNo == 0x2341 && info.udi_productNo == 0x8037;
-            matches += (unsigned)target;
-            snprintf(line, sizeof(line), "D2: vid=%04x pid=%04x target=%d", (unsigned)info.udi_vendorNo, (unsigned)info.udi_productNo, target);
-        } else {
-            snprintf(line, sizeof(line), "D2: USB_GET_DEVICEINFO rc=%d errno=%d", rc, err);
-        }
-        ffb_d2_line(file, line);
-#endif
-    }
-    closedir(dp);
-    snprintf(line, sizeof(line), "D2: directory %s nodes=%u matches=%u", dir, found, matches);
-    ffb_d2_line(file, line);
-}
-
-static void *ffb_d2_probe(void *unused)
+static void *ffb_d3_probe(void *unused)
 {
     (void)unused;
-    FILE *file = fopen(ffb_d2_path, "w");
-    ffb_d2_line(file, "PC5-FFB v0.1-D2: begin; target=2341:8037; metadata only");
+    FILE *file = fopen(ffb_d3_path, "w");
+    char line[256], path[128];
+    unsigned nodes = 0, descriptors = 0, matches = 0;
+    ffb_d3_line(file, "PC5-FFB v0.1-D3: begin; target=2341:8037; descriptor only");
+    DIR *dir = opendir("/dev/usb");
+    if (!dir) {
+        snprintf(line, sizeof(line), "D3: opendir /dev/usb failed errno=%d", errno);
+        ffb_d3_line(file, line);
+        goto done;
+    }
+    for (;;) {
+        unsigned bus, address, endpoint; char extra;
+        errno = 0;
+        struct dirent *entry = readdir(dir);
+        if (!entry) {
+            if (errno) { snprintf(line, sizeof(line), "D3: readdir failed errno=%d", errno); ffb_d3_line(file, line); }
+            break;
+        }
+        if (sscanf(entry->d_name, "%u.%u.%u%c", &bus, &address, &endpoint, &extra) != 3 || endpoint != 0) continue;
+        if (++nodes > 256) { ffb_d3_line(file, "D3: node limit reached"); break; }
+        snprintf(path, sizeof(path), "/dev/usb/%u.%u.0", bus, address);
+        snprintf(line, sizeof(line), "D3: control %s", path);
+        ffb_d3_line(file, line);
+#if defined(PC5_FFB_USB_DESC)
+        int fd = open(path, O_RDWR | O_NONBLOCK);
+        if (fd < 0) {
+            snprintf(line, sizeof(line), "D3: O_RDWR open failed errno=%d; trying O_RDONLY", errno);
+            ffb_d3_line(file, line);
+            fd = open(path, O_RDONLY | O_NONBLOCK);
+        }
+        if (fd < 0) {
+            snprintf(line, sizeof(line), "D3: control open failed errno=%d", errno);
+            ffb_d3_line(file, line);
+            continue;
+        }
+        struct usb_device_descriptor desc;
+        memset(&desc, 0, sizeof(desc));
+        int rc = ioctl(fd, USB_GET_DEVICE_DESC, &desc);
+        int err = rc < 0 ? errno : 0;
+        if (rc == 0) {
+            unsigned vid = UGETW(desc.idVendor), pid = UGETW(desc.idProduct);
+            int target = vid == 0x2341 && pid == 0x8037;
+            descriptors++;
+            matches += (unsigned)target;
+            snprintf(line, sizeof(line), "D3: VID=%04x PID=%04x class=%02x subclass=%02x protocol=%02x configs=%u target=%d", vid, pid,
+                     (unsigned)desc.bDeviceClass, (unsigned)desc.bDeviceSubClass, (unsigned)desc.bDeviceProtocol, (unsigned)desc.bNumConfigurations, target);
+        } else snprintf(line, sizeof(line), "D3: USB_GET_DEVICE_DESC rc=%d errno=%d", rc, err);
+        ffb_d3_line(file, line);
 #if defined(PC5_FFB_USB_INFO)
-    ffb_d2_line(file, "D2: USB_GET_DEVICEINFO supported by build headers");
-#else
-    ffb_d2_line(file, "D2: SDK lacks USB_GET_DEVICEINFO; node inventory only, VID/PID unverified");
+        if (rc != 0) {
+            struct usb_device_info info;
+            memset(&info, 0, sizeof(info));
+            rc = ioctl(fd, USB_GET_DEVICEINFO, &info);
+            err = rc < 0 ? errno : 0;
+            if (rc == 0) {
+                unsigned vid = info.udi_vendorNo, pid = info.udi_productNo;
+                int target = vid == 0x2341 && pid == 0x8037;
+                descriptors++;
+                matches += (unsigned)target;
+                snprintf(line, sizeof(line), "D3: fallback VID=%04x PID=%04x target=%d", vid, pid, target);
+            } else snprintf(line, sizeof(line), "D3: USB_GET_DEVICEINFO rc=%d errno=%d", rc, err);
+            ffb_d3_line(file, line);
+        }
 #endif
-    ffb_d2_scan(file, "/dev", 1);
-    ffb_d2_scan(file, "/dev/usb", 0);
-    ffb_d2_line(file, "PC5-FFB D2: end; no claim, detach or USB output sent");
+        close(fd);
+#else
+        ffb_d3_line(file, "D3: USB_GET_DEVICE_DESC not available in SDK headers");
+#endif
+    }
+    closedir(dir);
+done:
+    snprintf(line, sizeof(line), "D3: controls=%u identified=%u target_matches=%u", nodes, descriptors, matches);
+    ffb_d3_line(file, line);
+    ffb_d3_line(file, "PC5-FFB D3: end; no claim, detach or USB output sent");
     if (file) fclose(file);
     return NULL;
 }
@@ -206,13 +213,13 @@ static void ffb_d1_start(const char *root)
     int n;
     if (attempted) return;
     attempted = 1;
-    n = snprintf(ffb_d2_path, sizeof(ffb_d2_path), "%s/pc5-ffb-d2.txt", root);
-    if (n < 0 || (size_t)n >= sizeof(ffb_d2_path)) {
-        plain_log("PC5-FFB D2: log path too long");
+    n = snprintf(ffb_d3_path, sizeof(ffb_d3_path), "%s/pc5-ffb-d3.txt", root);
+    if (n < 0 || (size_t)n >= sizeof(ffb_d3_path)) {
+        plain_log("PC5-FFB D3: log path too long");
         return;
     }
-    if (pc5_thread_start(&thread, ffb_d2_probe, NULL, 0)) {
-        plain_log("PC5-FFB D2: could not start probe thread");
+    if (pc5_thread_start(&thread, ffb_d3_probe, NULL, 0)) {
+        plain_log("PC5-FFB D3: could not start probe thread");
         return;
     }
     pthread_detach(thread);
