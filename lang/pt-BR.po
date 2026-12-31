@@ -8844,8 +8844,8 @@ msgstr "Digite primeiro o nome da pasta do jogo (sem / ou \\)."
 #~ msgstr "Desativado. Ativado trava o jogo em 30 fps e mostra 60"
 
 
-msgid "USB wheel (DirectInput)"
-msgstr "Volante USB (DirectInput)"
+msgid "DualSense + USB wheel"
+msgstr "DualSense + volante USB"
 
-msgid "USB wheel: five axes and buttons (no FFB yet)"
-msgstr "Volante USB: cinco eixos e botões (sem FFB por enquanto)"
+msgid "DualSense for menus, USB wheel for driving (no FFB yet)"
+msgstr "DualSense nos menus, volante USB na direção (sem FFB)"
