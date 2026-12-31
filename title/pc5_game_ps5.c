@@ -9,7 +9,25 @@
 #include "pc5_logs.h"
 #include "pw_diagnostics.h"
 
+#include <dirent.h>
 #include <errno.h>
+#if defined(__has_include)
+# if __has_include(<dev/usb/usb.h>) && __has_include(<dev/usb/usb_ioctl.h>)
+#  include <sys/ioctl.h>
+#  include <dev/usb/usb.h>
+#  include <dev/usb/usb_ioctl.h>
+#  if defined(USB_GET_DEVICE_DESC)
+#   define PC5_FFB_USB_DESC 1
+#  endif
+#  if defined(USB_GET_DEVICEINFO)
+#   define PC5_FFB_USB_INFO 1
+#  endif
+# endif
+#endif
+
+#include <fcntl.h>
+#include <pthread.h>
+#include <stdatomic.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -453,6 +471,189 @@ int pc5_screens_keyboard_open(uint16_t *buffer, uint32_t capacity, const uint16_
 int pc5_screens_keyboard_state(void) { return keyboard_state(); }
 int pc5_screens_keyboard_close(void) { return keyboard_close(); }
 
+
+/* PC5-FFB D6: game-process USB input -> checksummed DirectInput snapshot.
+ * D5 verified these FreeBSD ioctls and endpoint on firmware 13.60.
+ * Strictly input-only: never detach a driver, claim it, or send output. */
+static atomic_int d6_stop;
+static pthread_t d6_thread;
+static int d6_running;
+static char d6_path[PC5_PATH], d6_tmp[PC5_PATH], d6_logpath[PC5_PATH];
+static FILE *d6_file;
+
+static void d6_log(const char *line)
+{
+    if (d6_file) { fprintf(d6_file, "%s\n", line); fflush(d6_file); }
+    if (ps5_log) ps5_log(line);
+}
+
+static uint64_t d6_ms(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint64_t)t.tv_sec * 1000u + (uint64_t)t.tv_nsec / 1000000u;
+}
+
+static int d6_open_wheel(void)
+{
+#if defined(PC5_FFB_USB_DESC) && defined(USB_GET_FULL_DESC)
+    DIR *dir = opendir("/dev/usb");
+    struct dirent *entry;
+    int result = -1;
+    unsigned nodes = 0;
+    if (!dir) return -1;
+    while ((entry = readdir(dir)) && nodes++ < 256) {
+        unsigned bus, address, endpoint, total, ep = 0;
+        int iface = -1, alt = -1, cls = -1;
+        char path[128], extra, line[192];
+        unsigned char cfg[1024] = {0};
+        struct usb_device_descriptor desc;
+        struct usb_gen_descriptor req;
+        if (sscanf(entry->d_name, "%u.%u.%u%c", &bus, &address, &endpoint, &extra) != 3 || endpoint) continue;
+        snprintf(path, sizeof(path), "/dev/usb/%u.%u.0", bus, address);
+        int fd = open(path, O_RDWR | O_NONBLOCK);
+        if (fd < 0) fd = open(path, O_RDONLY | O_NONBLOCK);
+        if (fd < 0) continue;
+        memset(&desc, 0, sizeof(desc));
+        if (ioctl(fd, USB_GET_DEVICE_DESC, &desc) || UGETW(desc.idVendor) != 0x2341 || UGETW(desc.idProduct) != 0x8037) { close(fd); continue; }
+        memset(&req, 0, sizeof(req));
+        req.ugd_data = cfg; req.ugd_maxlen = 9; req.ugd_config_index = 0;
+        if (ioctl(fd, USB_GET_FULL_DESC, &req)) { close(fd); continue; }
+        total = (unsigned)cfg[2] | ((unsigned)cfg[3] << 8);
+        if (cfg[0] < 9 || cfg[1] != 2 || total < 9 || total > sizeof(cfg)) { close(fd); continue; }
+        memset(cfg, 0, sizeof(cfg)); req.ugd_maxlen = total;
+        if (ioctl(fd, USB_GET_FULL_DESC, &req)) { close(fd); continue; }
+        close(fd);
+        for (unsigned off = 0; off + 2 <= total;) {
+            const unsigned char *p = cfg + off;
+            unsigned len = p[0];
+            if (len < 2 || len > total - off) { ep = 0; break; }
+            if (p[1] == 4 && len >= 9) { iface = p[2]; alt = p[3]; cls = p[5]; }
+            if (p[1] == 5 && len >= 7 && cls == 3 && alt == 0 && iface >= 0 && (p[2] & 0x80) && (p[2] & 15) && (p[3] & 3) == 3) {
+                unsigned packet = ((unsigned)p[4] | ((unsigned)p[5] << 8)) & 0x7ff;
+                if (packet && packet <= 64) { ep = p[2]; break; }
+            }
+            off += len;
+        }
+        if (!ep) continue;
+        snprintf(path, sizeof(path), "/dev/usb/%u.%u.%u", bus, address, ep & 15);
+        result = open(path, O_RDONLY | O_NONBLOCK);
+        if (result < 0) continue;
+#ifdef USB_SET_RX_SHORT_XFER
+        int one = 1;
+        (void)ioctl(result, USB_SET_RX_SHORT_XFER, &one);
+#endif
+        snprintf(line, sizeof(line), "PC5-FFB D6: wheel 2341:8037 opened %s ep=%02x read only", path, ep);
+        d6_log(line);
+        break;
+    }
+    closedir(dir);
+    return result;
+#else
+    return -1;
+#endif
+}
+
+/* Publish only a complete report; rename is atomic, so a Wine reader cannot
+ * see part of a packet. The checksum and file age are checked by DirectInput. */
+static int d6_publish(const unsigned char report[13])
+{
+    unsigned char data[21] = {'P','C','5','W'};
+    uint32_t hash = 2166136261u;
+    memcpy(data + 4, report, 13);
+    for (unsigned i = 0; i < 17; ++i) hash = (hash ^ data[i]) * 16777619u;
+    for (unsigned i = 0; i < 4; ++i) data[17+i] = (unsigned char)(hash >> (8*i));
+    int fd = open(d6_tmp, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (fd < 0) return -1;
+    ssize_t written = write(fd, data, sizeof(data));
+    close(fd);
+    if (written != (ssize_t)sizeof(data) || rename(d6_tmp, d6_path)) { unlink(d6_tmp); return -1; }
+    return 0;
+}
+
+static unsigned d6_bits(const unsigned char report[13], unsigned offset, unsigned bits)
+{
+    unsigned v = 0;
+    for (unsigned i = 0; i < bits; ++i) v |= ((report[1 + (offset+i)/8] >> ((offset+i)%8)) & 1u) << i;
+    return v;
+}
+
+static void *d6_loop(void *arg)
+{
+    (void)arg;
+    int fd = -1, have = 0, publish_error = 0;
+    unsigned char buf[64], report[13] = {0}, sent[13] = {0};
+    uint64_t next_scan = 0, last_input = 0, last_publish = 0, last_log = 0;
+    unsigned count = 0, published = 0;
+    struct timespec delay = {0, 5000000};
+    while (!atomic_load(&d6_stop)) {
+        uint64_t now = d6_ms();
+        if (fd < 0 && now >= next_scan) {
+            fd = d6_open_wheel(); next_scan = now + 1000;
+            last_input = now; last_publish = 0; have = 0;
+        }
+        if (fd >= 0) {
+            /* Drain at most eight queued packets so the frame thread is never blocked. */
+            for (unsigned i = 0; i < 8; ++i) {
+                ssize_t n = read(fd, buf, sizeof(buf));
+                if (n == 13 && buf[0] == 4) {
+                    memcpy(report, buf, 13); have = 1; last_input = now; count++;
+                } else if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) { close(fd); fd = -1; break; }
+                else if (n <= 0) break;
+            }
+            if (fd >= 0 && now - last_input > 2000) { close(fd); fd = -1; }
+            if (fd < 0) { unlink(d6_path); have = 0; d6_log("PC5-FFB D6: wheel disconnected or no valid reports; retrying"); }
+            if (have && (!last_publish || (now - last_publish >= 20 && memcmp(report, sent, 13)) || now - last_publish >= 250)) {
+                if (!d6_publish(report)) {
+                    if (!published) d6_log("PC5-FFB D6: first input snapshot published to game C: drive");
+                    memcpy(sent, report, 13); last_publish = now; published++; publish_error = 0;
+                } else if (!publish_error++) d6_log("PC5-FFB D6: cannot publish snapshot to game C: drive");
+                else last_publish = now; /* avoid a tight retry */
+            }
+            if (have && (!last_log || now - last_log >= 5000)) {
+                char line[256];
+                snprintf(line, sizeof(line), "PC5-FFB D6: reports=%u published=%u X=%u Y=%u Z=%u Rx=%u Ry=%u hat=%u buttons=%06x", count, published,
+                    d6_bits(report,0,16), d6_bits(report,16,16), d6_bits(report,32,12), d6_bits(report,44,12), d6_bits(report,56,12), d6_bits(report,68,4), d6_bits(report,72,24));
+                d6_log(line); last_log = now;
+            }
+        }
+        nanosleep(&delay, NULL);
+    }
+    if (fd >= 0) close(fd);
+    unlink(d6_path); unlink(d6_tmp);
+    d6_log("PC5-FFB D6: input bridge stopped; no USB output sent");
+    return NULL;
+}
+
+static void d6_start(const char *root, const char *prefix)
+{
+    if (d6_running || !root || !prefix || !prefix[0] || strchr(prefix, '/') || !strcmp(prefix, "..")) return;
+    if (pc5_format(d6_path, sizeof(d6_path), "%s/prefixes/%s/drive_c/pc5-ffb-d6.bin", root, prefix) ||
+        pc5_format(d6_tmp, sizeof(d6_tmp), "%s.tmp", d6_path) ||
+        pc5_format(d6_logpath, sizeof(d6_logpath), "%s/pc5-ffb-d6.txt", root)) return;
+    unlink(d6_path); unlink(d6_tmp);
+    d6_file = fopen(d6_logpath, "w");
+    d6_log("PC5-FFB D6: game input bridge start; five axes, 24 buttons, no force output");
+    atomic_store(&d6_stop, 0);
+    if (pc5_thread_start(&d6_thread, d6_loop, NULL, 0)) {
+        d6_log("PC5-FFB D6: failed to start input thread");
+        if (d6_file) fclose(d6_file);
+        d6_file = NULL;
+        return;
+    }
+    d6_running = 1;
+}
+
+static void d6_end(void)
+{
+    if (!d6_running) return;
+    atomic_store(&d6_stop, 1);
+    pthread_join(d6_thread, NULL);
+    d6_running = 0;
+    if (d6_file) fclose(d6_file);
+    d6_file = NULL;
+}
+
 void pc5_game_ps5_ops(Pc5GameOps *ops, void (*log)(const char *line));
 void pc5_game_ps5_ops(Pc5GameOps *ops, void (*log)(const char *line))
 {
@@ -464,5 +665,5 @@ void pc5_game_ps5_ops(Pc5GameOps *ops, void (*log)(const char *line))
                          .cursor = cursor, .cursor_magnify = cursor_magnify, .log = log, .cpu_time_us = cpu_time_us, .cpu_count = cpu_count, .cpu_ticks = cpu_ticks, .thread_times = thread_times, .log_chunk = pw_diagnostics_set_chunk,
                          .temperature = temperature, .memory = memory, .keyboard_open = keyboard_open,
                          .keyboard_state = keyboard_state, .keyboard_close = keyboard_close,
-                         .console_language = pc5_console_language };
+                         .console_language = pc5_console_language, .wheel_start = d6_start, .wheel_stop = d6_end };
 }
