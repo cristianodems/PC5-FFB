@@ -391,7 +391,7 @@ index 0000000..9a40f33
 ++        instance.dwFlags = DIDOI_ASPECTPOSITION;
 ++        instance.wUsagePage = 0x01;
 ++        instance.wUsage = axes[i].usage;
-++        lstrcpynW( instance.tszName, axes[i].name, MAX_PATH );
+++        lstrcpynW( instance.tszName, impl->index == TITLE_WHEEL_INDEX ? (i == 0 ? L"Steering" : i == 1 ? L"Brake" : i == 2 ? L"Accelerator" : i == 3 ? L"Clutch" : L"Handbrake") : axes[i].name, MAX_PATH );
 ++        ret = try_enum_object( &impl->base, filter, flags, callback, index++, &instance, context );
 ++        if (ret != DIENUM_CONTINUE) return DIENUM_STOP;
 ++    }
