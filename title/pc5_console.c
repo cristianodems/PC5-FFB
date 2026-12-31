@@ -114,28 +114,133 @@ static void plain_log(const char *line)
     if (console->log) console->log(line);
 }
 
-/* PC5-FFB v0.1-D3: descriptor identification using FreeBSD control nodes.
+/* PC5-FFB v0.1-D4: HID input diagnostics using FreeBSD control nodes.
  * Reference: AnyController (BallerIsLeet), USB transport documentation.
  * No claim, detach, configuration change, write or motor command. */
-static char ffb_d3_path[PC5_PATH];
+static char ffb_d4_path[PC5_PATH];
 
-static void ffb_d3_line(FILE *file, const char *line)
+static void ffb_d4_line(FILE *file, const char *line)
 {
     if (file) { fprintf(file, "%s\n", line); fflush(file); }
     plain_log(line);
 }
 
-static void *ffb_d3_probe(void *unused)
+#if defined(PC5_FFB_USB_DESC) && defined(USB_GET_FULL_DESC)
+/* Only use endpoints advertised by the matched wheel's HID interface.
+ * Configuration descriptor query follows FreeBSD libusb20's documented ABI.
+ * Never detach a driver, claim an interface or send any HID output. */
+static void ffb_d4_capture(FILE *file, int fd, unsigned bus, unsigned address)
+{
+    unsigned char cfg[1024] = {0};
+    struct usb_gen_descriptor req;
+    char line[320], path[128];
+    unsigned hid_in = 0, packet = 0, hid_iface = 0;
+    int iface = -1, cls = -1, alt = -1;
+    memset(&req, 0, sizeof(req));
+    req.ugd_data = cfg;
+    req.ugd_maxlen = 9;
+    req.ugd_config_index = 0;
+    if (ioctl(fd, USB_GET_FULL_DESC, &req) != 0) {
+        snprintf(line, sizeof(line), "D4: config header failed errno=%d", errno);
+        ffb_d4_line(file, line);
+        return;
+    }
+    unsigned total = (unsigned)cfg[2] | ((unsigned)cfg[3] << 8);
+    if (cfg[0] < 9 || cfg[1] != 2 || total < 9 || total > sizeof(cfg)) {
+        snprintf(line, sizeof(line), "D4: invalid config header length=%u", total);
+        ffb_d4_line(file, line);
+        return;
+    }
+    memset(cfg, 0, sizeof(cfg));
+    req.ugd_maxlen = total;
+    if (ioctl(fd, USB_GET_FULL_DESC, &req) != 0) {
+        snprintf(line, sizeof(line), "D4: full config failed errno=%d", errno);
+        ffb_d4_line(file, line);
+        return;
+    }
+    snprintf(line, sizeof(line), "D4: config bytes=%u interfaces=%u", total, (unsigned)cfg[4]);
+    ffb_d4_line(file, line);
+    for (unsigned off = 0; off + 2 <= total;) {
+        const unsigned char *p = cfg + off;
+        unsigned len = p[0], type = p[1];
+        if (len < 2 || len > total - off) { ffb_d4_line(file, "D4: malformed config descriptor"); return; }
+        if (type == 4 && len >= 9) {
+            iface = p[2]; alt = p[3]; cls = p[5];
+            snprintf(line, sizeof(line), "D4: interface=%d alt=%d class=%02x subclass=%02x protocol=%02x", iface, alt, cls, (unsigned)p[6], (unsigned)p[7]);
+            ffb_d4_line(file, line);
+        } else if (type == 0x21 && cls == 3 && len >= 9) {
+            snprintf(line, sizeof(line), "D4: HID descriptor report_len=%u", (unsigned)p[7] | ((unsigned)p[8] << 8));
+            ffb_d4_line(file, line);
+        } else if (type == 5 && len >= 7) {
+            unsigned ep = p[2], attr = p[3] & 3, maxp = ((unsigned)p[4] | ((unsigned)p[5] << 8)) & 0x7ff;
+            snprintf(line, sizeof(line), "D4: endpoint=%02x iface=%d class=%02x transfer=%u packet=%u interval=%u", ep, iface, (unsigned)cls, attr, maxp, (unsigned)p[6]);
+            ffb_d4_line(file, line);
+            if (!hid_in && cls == 3 && alt == 0 && attr == 3 && (ep & 0x80) && (ep & 15) && maxp && maxp <= 1024) {
+                hid_in = ep; packet = maxp; hid_iface = (unsigned)iface;
+            }
+        }
+        off += len;
+    }
+    if (!hid_in) { ffb_d4_line(file, "D4: no HID interrupt IN endpoint"); return; }
+    snprintf(path, sizeof(path), "/dev/usb/%u.%u.%u", bus, address, hid_in & 15);
+    snprintf(line, sizeof(line), "D4: HID IN=%02x iface=%u packet=%u path=%s; read only", hid_in, hid_iface, packet, path);
+    ffb_d4_line(file, line);
+    int in = open(path, O_RDONLY | O_NONBLOCK);
+    if (in < 0) {
+        snprintf(line, sizeof(line), "D4: HID IN open failed errno=%d; no detach attempted", errno);
+        ffb_d4_line(file, line);
+        return;
+    }
+#ifdef USB_SET_RX_SHORT_XFER
+    int one = 1;
+    if (ioctl(in, USB_SET_RX_SHORT_XFER, &one) != 0) {
+        snprintf(line, sizeof(line), "D4: RX short setting unavailable errno=%d", errno);
+        ffb_d4_line(file, line);
+    }
+#endif
+    unsigned char buf[1024], previous[1024], last_logged[1024];
+    ssize_t previous_len = -1, last_logged_len = -1;
+    unsigned reports = 0, changes = 0, logged = 0;
+    struct timespec delay = {0, 10000000};
+    ffb_d4_line(file, "D4: capture begins; move wheel, pedals, buttons for 60 seconds");
+    for (unsigned tick = 0; tick < 6000; tick++) {
+        ssize_t n = read(in, buf, packet);
+        if (n > 0) {
+            reports++;
+            if (n != previous_len || memcmp(buf, previous, (size_t)n) != 0) {
+                changes++;
+                memcpy(previous, buf, (size_t)n); previous_len = n;
+            }
+            if (file && (logged == 0 || tick % 10 == 0) && (n != last_logged_len || memcmp(buf, last_logged, (size_t)n) != 0)) {
+                    fprintf(file, "D4: sample t_ms=%u len=%d data=", tick * 10, (int)n);
+                    for (ssize_t j = 0; j < n; j++) fprintf(file, "%02x", (unsigned)buf[j]);
+                    fputc('\n', file); fflush(file); logged++;
+                    memcpy(last_logged, buf, (size_t)n); last_logged_len = n;
+            }
+        } else if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
+            snprintf(line, sizeof(line), "D4: HID IN read failed errno=%d", errno);
+            ffb_d4_line(file, line);
+            break;
+        }
+        nanosleep(&delay, NULL);
+    }
+    close(in);
+    snprintf(line, sizeof(line), "D4: capture end reports=%u changes=%u logged=%u", reports, changes, logged);
+    ffb_d4_line(file, line);
+}
+#endif
+
+static void *ffb_d4_probe(void *unused)
 {
     (void)unused;
-    FILE *file = fopen(ffb_d3_path, "w");
+    FILE *file = fopen(ffb_d4_path, "w");
     char line[256], path[128];
     unsigned nodes = 0, descriptors = 0, matches = 0;
-    ffb_d3_line(file, "PC5-FFB v0.1-D3: begin; target=2341:8037; descriptor only");
+    ffb_d4_line(file, "PC5-FFB v0.1-D4: begin; target=2341:8037; configuration and HID IN capture");
     DIR *dir = opendir("/dev/usb");
     if (!dir) {
-        snprintf(line, sizeof(line), "D3: opendir /dev/usb failed errno=%d", errno);
-        ffb_d3_line(file, line);
+        snprintf(line, sizeof(line), "D4: opendir /dev/usb failed errno=%d", errno);
+        ffb_d4_line(file, line);
         goto done;
     }
     for (;;) {
@@ -143,24 +248,24 @@ static void *ffb_d3_probe(void *unused)
         errno = 0;
         struct dirent *entry = readdir(dir);
         if (!entry) {
-            if (errno) { snprintf(line, sizeof(line), "D3: readdir failed errno=%d", errno); ffb_d3_line(file, line); }
+            if (errno) { snprintf(line, sizeof(line), "D4: readdir failed errno=%d", errno); ffb_d4_line(file, line); }
             break;
         }
         if (sscanf(entry->d_name, "%u.%u.%u%c", &bus, &address, &endpoint, &extra) != 3 || endpoint != 0) continue;
-        if (++nodes > 256) { ffb_d3_line(file, "D3: node limit reached"); break; }
+        if (++nodes > 256) { ffb_d4_line(file, "D4: node limit reached"); break; }
         snprintf(path, sizeof(path), "/dev/usb/%u.%u.0", bus, address);
-        snprintf(line, sizeof(line), "D3: control %s", path);
-        ffb_d3_line(file, line);
+        snprintf(line, sizeof(line), "D4: control %s", path);
+        ffb_d4_line(file, line);
 #if defined(PC5_FFB_USB_DESC)
         int fd = open(path, O_RDWR | O_NONBLOCK);
         if (fd < 0) {
-            snprintf(line, sizeof(line), "D3: O_RDWR open failed errno=%d; trying O_RDONLY", errno);
-            ffb_d3_line(file, line);
+            snprintf(line, sizeof(line), "D4: O_RDWR open failed errno=%d; trying O_RDONLY", errno);
+            ffb_d4_line(file, line);
             fd = open(path, O_RDONLY | O_NONBLOCK);
         }
         if (fd < 0) {
-            snprintf(line, sizeof(line), "D3: control open failed errno=%d", errno);
-            ffb_d3_line(file, line);
+            snprintf(line, sizeof(line), "D4: control open failed errno=%d", errno);
+            ffb_d4_line(file, line);
             continue;
         }
         struct usb_device_descriptor desc;
@@ -172,10 +277,17 @@ static void *ffb_d3_probe(void *unused)
             int target = vid == 0x2341 && pid == 0x8037;
             descriptors++;
             matches += (unsigned)target;
-            snprintf(line, sizeof(line), "D3: VID=%04x PID=%04x class=%02x subclass=%02x protocol=%02x configs=%u target=%d", vid, pid,
+            snprintf(line, sizeof(line), "D4: VID=%04x PID=%04x class=%02x subclass=%02x protocol=%02x configs=%u target=%d", vid, pid,
                      (unsigned)desc.bDeviceClass, (unsigned)desc.bDeviceSubClass, (unsigned)desc.bDeviceProtocol, (unsigned)desc.bNumConfigurations, target);
-        } else snprintf(line, sizeof(line), "D3: USB_GET_DEVICE_DESC rc=%d errno=%d", rc, err);
-        ffb_d3_line(file, line);
+        } else snprintf(line, sizeof(line), "D4: USB_GET_DEVICE_DESC rc=%d errno=%d", rc, err);
+        ffb_d4_line(file, line);
+#if defined(USB_GET_FULL_DESC)
+        if (rc == 0 && UGETW(desc.idVendor) == 0x2341 && UGETW(desc.idProduct) == 0x8037)
+            ffb_d4_capture(file, fd, bus, address);
+#else
+        if (rc == 0 && UGETW(desc.idVendor) == 0x2341 && UGETW(desc.idProduct) == 0x8037)
+            ffb_d4_line(file, "D4: USB_GET_FULL_DESC unavailable in SDK");
+#endif
 #if defined(PC5_FFB_USB_INFO)
         if (rc != 0) {
             struct usb_device_info info;
@@ -187,21 +299,21 @@ static void *ffb_d3_probe(void *unused)
                 int target = vid == 0x2341 && pid == 0x8037;
                 descriptors++;
                 matches += (unsigned)target;
-                snprintf(line, sizeof(line), "D3: fallback VID=%04x PID=%04x target=%d", vid, pid, target);
-            } else snprintf(line, sizeof(line), "D3: USB_GET_DEVICEINFO rc=%d errno=%d", rc, err);
-            ffb_d3_line(file, line);
+                snprintf(line, sizeof(line), "D4: fallback VID=%04x PID=%04x target=%d", vid, pid, target);
+            } else snprintf(line, sizeof(line), "D4: USB_GET_DEVICEINFO rc=%d errno=%d", rc, err);
+            ffb_d4_line(file, line);
         }
 #endif
         close(fd);
 #else
-        ffb_d3_line(file, "D3: USB_GET_DEVICE_DESC not available in SDK headers");
+        ffb_d4_line(file, "D4: USB_GET_DEVICE_DESC not available in SDK headers");
 #endif
     }
     closedir(dir);
 done:
-    snprintf(line, sizeof(line), "D3: controls=%u identified=%u target_matches=%u", nodes, descriptors, matches);
-    ffb_d3_line(file, line);
-    ffb_d3_line(file, "PC5-FFB D3: end; no claim, detach or USB output sent");
+    snprintf(line, sizeof(line), "D4: controls=%u identified=%u target_matches=%u", nodes, descriptors, matches);
+    ffb_d4_line(file, line);
+    ffb_d4_line(file, "PC5-FFB D4: end; no claim, detach or USB output sent");
     if (file) fclose(file);
     return NULL;
 }
@@ -213,13 +325,13 @@ static void ffb_d1_start(const char *root)
     int n;
     if (attempted) return;
     attempted = 1;
-    n = snprintf(ffb_d3_path, sizeof(ffb_d3_path), "%s/pc5-ffb-d3.txt", root);
-    if (n < 0 || (size_t)n >= sizeof(ffb_d3_path)) {
-        plain_log("PC5-FFB D3: log path too long");
+    n = snprintf(ffb_d4_path, sizeof(ffb_d4_path), "%s/pc5-ffb-d4.txt", root);
+    if (n < 0 || (size_t)n >= sizeof(ffb_d4_path)) {
+        plain_log("PC5-FFB D4: log path too long");
         return;
     }
-    if (pc5_thread_start(&thread, ffb_d3_probe, NULL, 0)) {
-        plain_log("PC5-FFB D3: could not start probe thread");
+    if (pc5_thread_start(&thread, ffb_d4_probe, NULL, 0)) {
+        plain_log("PC5-FFB D4: could not start probe thread");
         return;
     }
     pthread_detach(thread);
