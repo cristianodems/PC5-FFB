@@ -2479,6 +2479,7 @@ void pc5_game_begin(Pc5GameSession *game, const Pc5GameOps *ops, const char *roo
     game->cover_tint = cover_tint(root, prefix ? prefix : "");
     pc5_copy(game->root, sizeof(game->root), root ? root : "");
     pc5_copy(game->prefix, sizeof(game->prefix), prefix ? prefix : "");
+    if (game->ops.wheel_start) game->ops.wheel_start(root, prefix);
     /* The console's kernel messages with the game's log, from now (pc5_logs.h). */
     if (root && root[0]) pc5_kmsg_start(root, ops->log);
     game->light_target = bright(game->cover_tint);
@@ -3413,6 +3414,7 @@ void pc5_game_keyboard_typed(Pc5GameSession *game, size_t count)
 
 void pc5_game_end(Pc5GameSession *game, int pad)
 {
+    if (game->ops.wheel_stop) game->ops.wheel_stop();
     Pc5Trigger off = { .mode = PC5_TRIGGER_OFF };
 #ifdef PW_PC5
     if (game->steam_online) {
