@@ -22,7 +22,7 @@ on:
         type: boolean
         default: true
       publish_ffb:
-        description: "Publish the PC5-FFB diagnostic prerelease after successful packaging (fork only)"
+        description: "Publish the PC5-FFB diagnostic release as Latest after successful packaging (fork only)"
         type: boolean
         default: false
       compare_with:
@@ -489,7 +489,7 @@ jobs:
           notes="release-notes/$VERSION.md"
           [ -f "$notes" ] || { echo "PC5 $VERSION" > "$RUNNER_TEMP/notes.md"; notes=$RUNNER_TEMP/notes.md; }
           if [ "$GITHUB_REPOSITORY" = "cristianodems/PC5-FFB" ] && [ '${{ inputs.publish_ffb }}' = true ]; then
-            { cat "$notes"; printf "\nExperimental PC5-FFB build. Wheel support and Force Feedback are not yet validated. Back up your installation. Enable test versions in PC5-FFB Settings > System for updates.\n"; } > "$RUNNER_TEMP/ffb-notes.md"
+            { cat "$notes"; printf "\nExperimental PC5-FFB build. Wheel support and Force Feedback are not yet validated. Back up your installation. Published as Latest on this fork for the normal PC5 update channel.\n"; } > "$RUNNER_TEMP/ffb-notes.md"
             notes=$RUNNER_TEMP/ffb-notes.md
           fi
           if [ -f release/PPSA11018-update.zip ]; then
@@ -517,10 +517,10 @@ jobs:
             release/wine-mono-*-src.tar.xz
           if [ '${{ inputs.publish_ffb }}' = true ]; then
             if [ "$GITHUB_REPOSITORY" != "cristianodems/PC5-FFB" ] || [ -z "$pre" ]; then
-              echo "::error::Automatic publication is limited to PC5-FFB prereleases"; exit 1
+              echo "::error::Automatic publication is limited to PC5-FFB diagnostic versions"; exit 1
             fi
-            gh release edit "$tag" --draft=false --prerelease
-            echo "Published diagnostic prerelease $tag for the PC5-FFB updater." >> "$GITHUB_STEP_SUMMARY"
+            gh release edit "$tag" --draft=false --prerelease=false --latest
+            echo "Published diagnostic release $tag as Latest for the PC5-FFB updater." >> "$GITHUB_STEP_SUMMARY"
           else
             echo "Draft release $tag is ready: check it and publish it from the Releases page." >> "$GITHUB_STEP_SUMMARY"
           fi
