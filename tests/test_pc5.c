@@ -3072,6 +3072,17 @@ static void test_controls(void)
     CHECK(!pc5_controls_save(dir, "both", &k) && !pc5_controls_load(dir, "both", &back) &&
               back.mode == PC5_PAD_XBOX_DUALSENSE && !strcmp(pc5_pad_mode_name(back.mode), "Xbox + DualSense"),
           "Xbox + DualSense saved and read back");
+    k.mode = PC5_PAD_WHEEL;
+    CHECK(!pc5_controls_save(dir, "wheel", &k) && !pc5_controls_load(dir, "wheel", &back) &&
+              back.mode == PC5_PAD_WHEEL && !strcmp(pc5_pad_mode_name(back.mode), "USB wheel (DirectInput)"),
+          "USB wheel saved and read back");
+    CHECK(!pc5_controls_input(&back, text, sizeof(text)) && strstr(text, "mode = keyboard\nmouse = none\n") &&
+              strstr(text, "cross = none\n") && strstr(text, "left_stick_up = none\n"),
+          "USB wheel disables emulated pad and key bindings: %s", text);
+    pw_game_input_init(&input);
+    CHECK(pw_game_input_parse((const uint8_t *)text, strlen(text), &input) == 0 &&
+              input.mode == PW_GAME_INPUT_KEYBOARD && input.bindings[0].kind == PW_GAME_BIND_NONE,
+          "prospero-win reads the USB wheel profile");
     k.mode = PC5_PAD_KEYBOARD;
     CHECK(!pc5_controls_input(&k, text, sizeof(text)) && strstr(text, "mode = keyboard\nmouse = right_stick\nmouse_speed = 1200\n") &&
               strstr(text, "cross = space\n") && strstr(text, "left_stick_up = w\n") && !strstr(text, "right_stick_up"),
@@ -8153,7 +8164,9 @@ static void test_controller_screens(Pc5Ui *ui, Pc5Canvas *canvas)
     press(ui, PC5_KEY_LEFT, canvas);
     press(ui, PC5_KEY_LEFT, canvas);
     press(ui, PC5_KEY_LEFT, canvas);
-    CHECK(controls_has("orbital-nine", "mode = keyboard\n"), "round the four, both ways");
+    CHECK(controls_has("orbital-nine", "mode = wheel\n"), "four steps back: USB wheel");
+    press(ui, PC5_KEY_LEFT, canvas);
+    CHECK(controls_has("orbital-nine", "mode = keyboard\n"), "round the five modes");
     /* Button mapping, which only Keyboard & mouse has. */
     press(ui, PC5_KEY_DOWN, canvas);
     press(ui, PC5_KEY_ACCEPT, canvas);
@@ -8248,6 +8261,8 @@ static void test_controller_screens(Pc5Ui *ui, Pc5Canvas *canvas)
     /* Back to the Xbox controller, as the tests after this expect. */
     press(ui, PC5_KEY_TRIANGLE, canvas);
     press(ui, PC5_KEY_DOWN, canvas);
+    press(ui, PC5_KEY_RIGHT, canvas);
+    CHECK(controls_has("orbital-nine", "mode = wheel\n"), "USB wheel after keyboard");
     press(ui, PC5_KEY_RIGHT, canvas);
     CHECK(controls_has("orbital-nine", "mode = xinput\n"), "the Xbox controller again");
     press(ui, PC5_KEY_BACK, canvas);
