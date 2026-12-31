@@ -58,9 +58,9 @@ static const char *const default_keys[PC5_CONTROLS] = {
     "up", "down", "left", "right",
     "enter", "escape", "none", "none", "none", "none", "none",
 };
-static const char *const mode_keys[PC5_PAD_MODES] = { "xinput", "dualsense", "xinput_dualsense", "keyboard" };
+static const char *const mode_keys[PC5_PAD_MODES] = { "xinput", "dualsense", "xinput_dualsense", "keyboard", "wheel" };
 static const char *const mode_names[PC5_PAD_MODES] = { N_("Xbox controller"), "DualSense", N_("Xbox + DualSense"),
-                                                       N_("Keyboard & mouse") };
+                                                       N_("Keyboard & mouse"), N_("USB wheel (DirectInput)") };
 static const char *const stick_keys[PC5_STICK_USES] = { "keys", "pointer", "nothing" };
 static const char *const stick_names[PC5_STICK_USES] = { N_("Keys"), N_("Mouse pointer"), N_("Nothing") };
 
@@ -443,7 +443,12 @@ int pc5_controls_input(const Pc5Controls *controls, char *out, size_t size)
     const char *mouse = controls->stick[1] == PC5_STICK_POINTER ? "right_stick"
                         : controls->stick[0] == PC5_STICK_POINTER ? "left_stick" : "none";
 
-    if (controls->mode != PC5_PAD_KEYBOARD) {
+    if (controls->mode == PC5_PAD_WHEEL) {
+        /* No emulated Xbox device in wheel mode. Keep the DualSense for PC5 menus, not game input. */
+        status = pc5_buf_printf(&text, "[input]\nmode = keyboard\nmouse = none\n");
+        for (int i = 0; i < PC5_CONTROLS && !status; i++)
+            status = pc5_buf_printf(&text, "%s = none\n", control_keys[i]);
+    } else if (controls->mode != PC5_PAD_KEYBOARD) {
         status = pc5_buf_printf(&text, "[input]\nmode = %s\n", controls->mode == PC5_PAD_DUALSENSE ? "dualsense"
                                                          : controls->mode == PC5_PAD_XBOX_DUALSENSE ? "xinput_dualsense" : "xinput");
     } else {
