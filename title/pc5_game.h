@@ -89,6 +89,9 @@ typedef struct Pc5GameOps {
     int (*keyboard_close)(void);
     /* The console's language (pc5_console_language), for a USB keyboard's layout; NULL: US. */
     int (*console_language)(void);
+    /* D6 native input bridge, optional for host tests. */
+    void (*wheel_start)(const char *root, const char *prefix);
+    void (*wheel_stop)(void);
 } Pc5GameOps;
 
 /* The on-screen keyboard's text, in UTF-16 units with the terminator. */
