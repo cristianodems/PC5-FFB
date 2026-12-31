@@ -5,6 +5,7 @@
  * CPU time, libkernel's temperatures and memory), the on-screen
  * keyboard (libSceImeDialog), and the console's firmware for the log. */
 #include "pc5_game.h"
+#include "pc5_controls.h"
 #include "pc5_console.h"
 #include "pc5_logs.h"
 #include "pw_diagnostics.h"
@@ -632,6 +633,9 @@ static void d6_start(const char *root, const char *prefix)
         pc5_format(d6_tmp, sizeof(d6_tmp), "%s.tmp", d6_path) ||
         pc5_format(d6_logpath, sizeof(d6_logpath), "%s/pc5-ffb-d6.txt", root)) return;
     unlink(d6_path); unlink(d6_tmp);
+    Pc5Controls controls;
+    pc5_controls_load(root, prefix, &controls);
+    if (controls.mode != PC5_PAD_WHEEL) return;
     d6_file = fopen(d6_logpath, "w");
     d6_log("PC5-FFB D6: game input bridge start; five axes, 24 buttons, no force output");
     atomic_store(&d6_stop, 0);
