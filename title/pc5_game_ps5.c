@@ -473,7 +473,7 @@ int pc5_screens_keyboard_state(void) { return keyboard_state(); }
 int pc5_screens_keyboard_close(void) { return keyboard_close(); }
 
 
-/* PC5-FFB D6: game-process USB input -> checksummed DirectInput snapshot.
+/* PC5-FFB D8: game-process USB input -> checksummed DirectInput snapshot.
  * D5 verified these FreeBSD ioctls and endpoint on firmware 13.60.
  * Strictly input-only: never detach a driver, claim it, or send output. */
 static atomic_int d6_stop;
@@ -544,7 +544,7 @@ static int d6_open_wheel(void)
         int one = 1;
         (void)ioctl(result, USB_SET_RX_SHORT_XFER, &one);
 #endif
-        snprintf(line, sizeof(line), "PC5-FFB D6: wheel 2341:8037 opened %s ep=%02x read only", path, ep);
+        snprintf(line, sizeof(line), "PC5-FFB D8: wheel 2341:8037 opened %s ep=%02x read only", path, ep);
         d6_log(line);
         break;
     }
@@ -585,8 +585,11 @@ static void *d6_loop(void *arg)
     int fd = -1, have = 0, publish_error = 0;
     unsigned char buf[64], report[13] = {0}, sent[13] = {0};
     uint64_t next_scan = 0, last_input = 0, last_publish = 0, last_log = 0;
-    unsigned count = 0, published = 0;
-    struct timespec delay = {0, 5000000};
+    unsigned count = 0, published = 0, capped = 0;
+    unsigned min_axis[5] = {65535,65535,4095,4095,4095}, max_axis[5] = {0};
+    unsigned last_count = 0, last_published = 0;
+    uint64_t max_gap = 0;
+    struct timespec delay = {0, 1000000};
     while (!atomic_load(&d6_stop)) {
         uint64_t now = d6_ms();
         if (fd < 0 && now >= next_scan) {
@@ -594,35 +597,47 @@ static void *d6_loop(void *arg)
             last_input = now; last_publish = 0; have = 0;
         }
         if (fd >= 0) {
-            /* Drain at most eight queued packets so the frame thread is never blocked. */
-            for (unsigned i = 0; i < 8; ++i) {
+            /* Consume queued reports, keeping the newest state. Bound each pass for responsiveness. */
+            for (unsigned i = 0; i < 64; ++i) {
                 ssize_t n = read(fd, buf, sizeof(buf));
                 if (n == 13 && buf[0] == 4) {
+                    if (have && now - last_input > max_gap) max_gap = now - last_input;
                     memcpy(report, buf, 13); have = 1; last_input = now; count++;
+                    static const unsigned offsets[5] = {0,16,32,44,56}, widths[5] = {16,16,12,12,12};
+                    for (unsigned axis = 0; axis < 5; ++axis) {
+                        unsigned value = d6_bits(report, offsets[axis], widths[axis]);
+                        if (value < min_axis[axis]) min_axis[axis] = value;
+                        if (value > max_axis[axis]) max_axis[axis] = value;
+                    }
+                    if (i == 63) capped++;
                 } else if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) { close(fd); fd = -1; break; }
                 else if (n <= 0) break;
             }
             if (fd >= 0 && now - last_input > 2000) { close(fd); fd = -1; }
-            if (fd < 0) { unlink(d6_path); have = 0; d6_log("PC5-FFB D6: wheel disconnected or no valid reports; retrying"); }
-            if (have && (!last_publish || (now - last_publish >= 20 && memcmp(report, sent, 13)) || now - last_publish >= 250)) {
+            if (fd < 0) { unlink(d6_path); have = 0; d6_log("PC5-FFB D8: wheel disconnected or no valid reports; retrying"); }
+            if (have && (!last_publish || (now - last_publish >= 8 && memcmp(report, sent, 13)) || now - last_publish >= 250)) {
                 if (!d6_publish(report)) {
-                    if (!published) d6_log("PC5-FFB D6: first input snapshot published to game C: drive");
+                    if (!published) d6_log("PC5-FFB D8: first input snapshot published to game C: drive");
                     memcpy(sent, report, 13); last_publish = now; published++; publish_error = 0;
-                } else if (!publish_error++) d6_log("PC5-FFB D6: cannot publish snapshot to game C: drive");
+                } else if (!publish_error++) d6_log("PC5-FFB D8: cannot publish snapshot to game C: drive");
                 else last_publish = now; /* avoid a tight retry */
             }
             if (have && (!last_log || now - last_log >= 5000)) {
-                char line[256];
-                snprintf(line, sizeof(line), "PC5-FFB D6: reports=%u published=%u X=%u Y=%u Z=%u Rx=%u Ry=%u hat=%u buttons=%06x", count, published,
+                char line[512];
+                snprintf(line, sizeof(line), "PC5-FFB D8: reports=%u published=%u X=%u Y=%u Z=%u Rx=%u Ry=%u hat=%u buttons=%06x", count, published,
                     d6_bits(report,0,16), d6_bits(report,16,16), d6_bits(report,32,12), d6_bits(report,44,12), d6_bits(report,56,12), d6_bits(report,68,4), d6_bits(report,72,24));
-                d6_log(line); last_log = now;
+                d6_log(line);
+                snprintf(line, sizeof(line), "PC5-FFB D8: elapsed_ms=%llu reports_delta=%u published_delta=%u max_read_gap_ms=%llu drain_cap=%u range X=%u..%u Y=%u..%u Z=%u..%u Rx=%u..%u Ry=%u..%u",
+                    (unsigned long long)(last_log ? now-last_log : 0), count-last_count, published-last_published, (unsigned long long)max_gap, capped,
+                    min_axis[0],max_axis[0],min_axis[1],max_axis[1],min_axis[2],max_axis[2],min_axis[3],max_axis[3],min_axis[4],max_axis[4]);
+                d6_log(line); last_log = now; last_count = count; last_published = published; max_gap = 0; capped = 0;
             }
         }
         nanosleep(&delay, NULL);
     }
     if (fd >= 0) close(fd);
     unlink(d6_path); unlink(d6_tmp);
-    d6_log("PC5-FFB D6: input bridge stopped; no USB output sent");
+    d6_log("PC5-FFB D8: input bridge stopped; no USB output sent");
     return NULL;
 }
 
@@ -631,16 +646,16 @@ static void d6_start(const char *root, const char *prefix)
     if (d6_running || !root || !prefix || !prefix[0] || strchr(prefix, '/') || !strcmp(prefix, "..")) return;
     if (pc5_format(d6_path, sizeof(d6_path), "%s/prefixes/%s/drive_c/pc5-ffb-d6.bin", root, prefix) ||
         pc5_format(d6_tmp, sizeof(d6_tmp), "%s.tmp", d6_path) ||
-        pc5_format(d6_logpath, sizeof(d6_logpath), "%s/pc5-ffb-d6.txt", root)) return;
+        pc5_format(d6_logpath, sizeof(d6_logpath), "%s/pc5-ffb-d8.txt", root)) return;
     unlink(d6_path); unlink(d6_tmp);
     Pc5Controls controls;
     pc5_controls_load(root, prefix, &controls);
     if (controls.mode != PC5_PAD_WHEEL) return;
     d6_file = fopen(d6_logpath, "w");
-    d6_log("PC5-FFB D6: game input bridge start; five axes, 24 buttons, no force output");
+    d6_log("PC5-FFB D8: game input bridge start; five axes, 24 buttons, no force output");
     atomic_store(&d6_stop, 0);
     if (pc5_thread_start(&d6_thread, d6_loop, NULL, 0)) {
-        d6_log("PC5-FFB D6: failed to start input thread");
+        d6_log("PC5-FFB D8: failed to start input thread");
         if (d6_file) fclose(d6_file);
         d6_file = NULL;
         return;
