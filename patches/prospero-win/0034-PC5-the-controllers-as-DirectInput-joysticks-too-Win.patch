@@ -194,7 +194,7 @@ index 0000000..9a40f33
 ++
 ++WINE_DEFAULT_DEBUG_CHANNEL(dinput);
 ++
-++enum { TITLE_PAD_AXES = 5, TITLE_PAD_BUTTONS = 10, TITLE_PAD_READ_MS = 4, TITLE_WHEEL_INDEX = 4, TITLE_WHEEL_READ_MS = 20 };
+++enum { TITLE_PAD_AXES = 5, TITLE_PAD_BUTTONS = 10, TITLE_PAD_READ_MS = 4, TITLE_WHEEL_INDEX = 4, TITLE_WHEEL_READ_MS = 4 };
 ++
 ++/* {6f1d2b61-0c14-4f2b-9a3d-5053355f5000}, the player's index in the last byte */
 ++static const GUID title_pad_guid = { 0x6f1d2b61, 0x0c14, 0x4f2b, { 0x9a, 0x3d, 0x50, 0x53, 0x35, 0x5f, 0x50, 0x00 } };
@@ -264,7 +264,7 @@ index 0000000..9a40f33
 ++    expected = (DWORD)data[17] | ((DWORD)data[18] << 8) | ((DWORD)data[19] << 16) | ((DWORD)data[20] << 24);
 ++    if (checksum != expected) return FALSE;
 ++    memcpy( report, data + 4, 13 );
-++    if (!InterlockedExchange( &noted, 1 )) WARN( "PC5-FFB D6: wheel snapshot received by DirectInput\n" );
+++    if (!InterlockedExchange( &noted, 1 )) WARN( "PC5-FFB D8: wheel snapshot received by DirectInput\n" );
 ++    return TRUE;
 ++}
 ++
