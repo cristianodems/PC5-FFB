@@ -22,9 +22,9 @@ on:
         type: boolean
         default: true
       publish_ffb:
-        description: "Publish the PC5-FFB diagnostic release as Latest after successful packaging (fork only)"
+        description: "Publish the PC5-FFB diagnostic release as Latest after successful packaging (main branch of this fork only; uncheck for draft)"
         type: boolean
-        default: false
+        default: true
       compare_with:
         description: "Compare the app file by file with an earlier one: a release's tag (v1.8.3) or a run's id"
         type: string
@@ -488,7 +488,13 @@ jobs:
           [ "$state" = none ] || gh release delete "$tag" --yes
           notes="release-notes/$VERSION.md"
           [ -f "$notes" ] || { echo "PC5 $VERSION" > "$RUNNER_TEMP/notes.md"; notes=$RUNNER_TEMP/notes.md; }
-          if [ "$GITHUB_REPOSITORY" = "cristianodems/PC5-FFB" ] && [ '${{ inputs.publish_ffb }}' = true ]; then
+          publish=false
+          if [ "$GITHUB_REPOSITORY" = "cristianodems/PC5-FFB" ] && [ "$GITHUB_REF" = refs/heads/main ] && [ '${{ inputs.publish_ffb }}' = true ] && [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+-ffb-d[0-9]+$ ]]; then
+            publish=true
+          fi
+          # Verify the exact packaged archives before creating a release.
+          (cd release && sha256sum -c SHA256SUMS.txt)
+          if [ "$publish" = true ]; then
             { cat "$notes"; printf "\nExperimental PC5-FFB build. Wheel support and Force Feedback are not yet validated. Back up your installation. Published as Latest on this fork for the normal PC5 update channel.\n"; } > "$RUNNER_TEMP/ffb-notes.md"
             notes=$RUNNER_TEMP/ffb-notes.md
           fi
@@ -504,20 +510,23 @@ jobs:
           app=release/PPSA11018.zip pre=
           case $VERSION in
             *[!0-9.]*)
-              # This fork has no published full package to diff against yet.
-              # Keep diagnostic test archives separate, as draft prereleases.
+              # Keep draft-only diagnostic test archives separate from the normal update channel.
               if [ ! -f release/PPSA11018-update.zip ] && [ "$GITHUB_REPOSITORY" != "cristianodems/PC5-FFB" ]; then
                 echo "::error::A test version needs its update zip, or the catalog would take its only zip"; exit 1;
               fi
-              mv release/PPSA11018.zip release/PPSA11018-test.zip
-              app=release/PPSA11018-test.zip pre=--prerelease ;;
+              pre=--prerelease
+              # Latest must expose the canonical full package name used by the updater.
+              if [ "$publish" != true ]; then
+                mv release/PPSA11018.zip release/PPSA11018-test.zip
+                app=release/PPSA11018-test.zip
+              fi ;;
           esac
           gh release create "$tag" --draft $pre --target "$GITHUB_SHA" --title "PC5 $VERSION" --notes-file "$notes" \
             "$app" $(ls release/PPSA11018-update.zip 2>/dev/null) release/PPSA11018-sources.tar.xz \
             release/wine-mono-*-src.tar.xz
-          if [ '${{ inputs.publish_ffb }}' = true ]; then
-            if [ "$GITHUB_REPOSITORY" != "cristianodems/PC5-FFB" ] || [ -z "$pre" ]; then
-              echo "::error::Automatic publication is limited to PC5-FFB diagnostic versions"; exit 1
+          if [ "$publish" = true ]; then
+            if [ "$(gh release view "$tag" --json assets --jq '[.assets[] | select(.name == "PPSA11018.zip")] | length')" != 1 ]; then
+              echo "::error::Canonical full package missing from draft; refusing to publish"; exit 1
             fi
             gh release edit "$tag" --draft=false --prerelease=false --latest
             echo "Published diagnostic release $tag as Latest for the PC5-FFB updater." >> "$GITHUB_STEP_SUMMARY"
