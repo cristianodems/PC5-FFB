@@ -21,6 +21,7 @@ typedef enum Pc5PadMode {
     PC5_PAD_DUALSENSE,    /* a DualSense, as on a PC */
     PC5_PAD_XBOX_DUALSENSE, /* both: the game's Xbox controller, and the DualSense for a mod's HID (#739) */
     PC5_PAD_KEYBOARD,     /* keys and the mouse */
+    PC5_PAD_WHEEL,        /* independent USB DirectInput wheel; native bridge */
     PC5_PAD_MODES
 } Pc5PadMode;
 
