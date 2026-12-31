@@ -8842,3 +8842,10 @@ msgstr "Digite primeiro o nome da pasta do jogo (sem / ou \\)."
 
 #~ msgid "Off. On holds the game at 30 fps and shows 60"
 #~ msgstr "Desativado. Ativado trava o jogo em 30 fps e mostra 60"
+
+
+msgid "USB wheel (DirectInput)"
+msgstr "Volante USB (DirectInput)"
+
+msgid "USB wheel: five axes and buttons (no FFB yet)"
+msgstr "Volante USB: cinco eixos e botões (sem FFB por enquanto)"
